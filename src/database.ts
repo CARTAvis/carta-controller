@@ -1,7 +1,7 @@
 import Ajv from "ajv";
 import addFormats from "ajv-formats";
 import express, {type NextFunction, type Response} from "express";
-import {type Collection, type Db, MongoClient, ObjectId} from "mongodb";
+import {type Collection, type Db, type Document, MongoClient, ObjectId} from "mongodb";
 import {authGuard} from "./auth";
 import {ServerConfig} from "./config";
 import type {AuthenticatedRequest} from "./types";
@@ -11,6 +11,7 @@ const PREFERENCE_SCHEMA_VERSION = 2;
 const LAYOUT_SCHEMA_VERSION = 2;
 const SNIPPET_SCHEMA_VERSION = 1;
 const WORKSPACE_SCHEMA_VERSION = 0;
+const GLOBAL_SNIPPET_USERNAME = "__global__";
 const preferenceSchema = require("../schemas/preferences_schema_2.json");
 const layoutSchema = require("../schemas/layout_schema_2.json");
 const snippetSchema = require("../schemas/snippet_schema_1.json");
@@ -287,16 +288,27 @@ async function handleGetSnippets(req: AuthenticatedRequest, res: Response, next:
     }
 
     try {
-        const snippetList = await snippetsCollection.find({username: req.username}, {projection: {_id: 0, username: 0}}).toArray();
-        const snippets: Record<string, string> = {};
-        for (const entry of snippetList) {
+        const snippetList = await snippetsCollection.find({username: {$in: [req.username, GLOBAL_SNIPPET_USERNAME]}}, {projection: {_id: 0}}).toArray();
+        const snippets: Record<string, unknown> = {};
+        const addEntry = (entry: Document, siteScoped: boolean) => {
             if (entry.name && entry.snippet) {
                 const isValid = validateSnippet(entry.snippet);
                 if (!isValid) {
                     const errors = JSON.stringify(validateSnippet.errors);
                     logger.warning(`Returning invalid snippet '${entry.name}':\n${errors}`);
                 }
-                snippets[entry.name] = entry.snippet;
+                snippets[entry.name] = siteScoped ? {...entry.snippet, siteScoped: true} : entry.snippet;
+            }
+        };
+        // Add global snippets first so that user snippets with the same name take precedence
+        for (const entry of snippetList) {
+            if (entry.username === GLOBAL_SNIPPET_USERNAME) {
+                addEntry(entry, true);
+            }
+        }
+        for (const entry of snippetList) {
+            if (entry.username === req.username) {
+                addEntry(entry, false);
             }
         }
         res.json({success: true, snippets});
