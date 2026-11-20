@@ -1,6 +1,6 @@
 import {spawnSync} from "node:child_process";
+import {randomBytes} from "node:crypto";
 import type {NextFunction, Request, Response} from "express";
-
 import winston from "winston";
 
 export const logger = winston.createLogger({
@@ -38,10 +38,5 @@ export function getUserId(username: string) {
 }
 
 export function generateUrlSafeString(length: number): string {
-    const charset = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~";
-    let sessionId = "";
-    for (let i = 0; i < length; i++) {
-        sessionId += charset[Math.floor(Math.random() * charset.length)];
-    }
-    return sessionId;
+    return randomBytes(length).toString("base64url").slice(0, length);
 }

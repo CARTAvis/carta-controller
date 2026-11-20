@@ -158,6 +158,8 @@ export interface CartaServerConfig {
     };
     // Allow scripting
     scriptingAccess?: ScriptingAccess;
+    // Limit CORS origins to just the server address, rather than all origins
+    limitCorsOrigins?: boolean;
 }
 
 export interface CartaCommandLineOptions {

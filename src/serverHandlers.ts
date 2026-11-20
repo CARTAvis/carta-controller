@@ -335,6 +335,12 @@ async function handleStopServer(req: AuthenticatedRequest, res: Response, next: 
 }
 
 export const createUpgradeHandler = (server: Server) => async (req: IncomingMessage, socket: Socket, head: Buffer) => {
+    socket.on("error", (err: NodeJS.ErrnoException) => {
+        if (err?.code !== "ECONNRESET") {
+            logger.error(`Socket error during WebSocket upgrade: ${err}`);
+        }
+    });
+
     try {
         if (!req?.url) {
             return socket.end();

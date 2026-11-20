@@ -145,7 +145,7 @@ async function handleSetPreferences(req: AuthenticatedRequest, res: Response, ne
         }
     } catch (err) {
         logger.debug(err);
-        return next({statusCode: 500, message: err.errmsg});
+        return next({statusCode: 500, message: "Error updating preferences"});
     }
 }
 
@@ -247,7 +247,7 @@ async function handleSetLayout(req: AuthenticatedRequest, res: Response, next: N
         }
     } catch (err) {
         logger.debug(err);
-        return next({statusCode: 500, message: err.errmsg});
+        return next({statusCode: 500, message: "Error updating layout"});
     }
 }
 
@@ -338,7 +338,7 @@ async function handleSetSnippet(req: AuthenticatedRequest, res: Response, next: 
         }
     } catch (err) {
         logger.debug(err);
-        return next({statusCode: 500, message: err.errmsg});
+        return next({statusCode: 500, message: "Error updating snippet"});
     }
 }
 
@@ -541,7 +541,7 @@ async function handleSetWorkspace(req: AuthenticatedRequest, res: Response, next
         }
     } catch (err) {
         logger.debug(err);
-        return next({statusCode: 500, message: err.errmsg});
+        return next({statusCode: 500, message: "Error updating workspace"});
     }
 }
 
@@ -560,7 +560,13 @@ async function handleShareWorkspace(req: AuthenticatedRequest, res: Response, ne
     }
 
     try {
-        const updateResult = await workspacesCollection.findOneAndUpdate({_id: new ObjectId(id)}, {$set: {shared: true}});
+        const updateResult = await workspacesCollection.findOneAndUpdate(
+            {
+                _id: new ObjectId(id),
+                username: req.username
+            },
+            {$set: {shared: true}}
+        );
         if (updateResult.ok) {
             const shareKey = Buffer.from(id, "hex").toString("base64url");
             res.json({success: true, id, shareKey});
@@ -569,7 +575,7 @@ async function handleShareWorkspace(req: AuthenticatedRequest, res: Response, ne
         }
     } catch (err) {
         logger.debug(err);
-        return next({statusCode: 500, message: err.errmsg});
+        return next({statusCode: 500, message: "Error updating workspace"});
     }
 }
 
