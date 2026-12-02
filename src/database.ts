@@ -57,6 +57,49 @@ function saveError(err: unknown, tooLargeMessage: string, otherMessage: string) 
     return {statusCode: 500, message: otherMessage};
 }
 
+// Removes the documents whose user or name is not a non-empty string, and the documents that repeat a user and a
+// name. Of the documents that repeat a user and a name, it keeps the one with the newest _id. No user can read a
+// document whose user or name is not a string, and such a value can make the unique index fail.
+async function removeInvalidAndDuplicateNames(collection: Collection) {
+    const isInvalid = (field: string) => [{$ne: [{$type: field}, "string"]}, {$eq: [field, ""]}];
+    const invalidResult = await collection.deleteMany({$expr: {$or: [...isInvalid("$username"), ...isInvalid("$name")]}});
+    if (invalidResult.deletedCount) {
+        logger.warning(`Removed ${invalidResult.deletedCount} documents without a valid user or name from collection ${collection.collectionName}`);
+    }
+    const duplicates = await collection.aggregate([{$group: {_id: {username: "$username", name: "$name"}, newestId: {$max: "$_id"}, count: {$sum: 1}}}, {$match: {count: {$gt: 1}}}], {allowDiskUse: true}).toArray();
+    for (const duplicate of duplicates) {
+        const {username, name} = duplicate._id;
+        const deleteResult = await collection.deleteMany({username, name, _id: {$ne: duplicate.newestId}});
+        logger.info(`Removed ${deleteResult.deletedCount} older copies of '${name}' of user ${username} from collection ${collection.collectionName}`);
+    }
+}
+
+// Adds a unique index on the user and the name, after removing the documents that would make it fail.
+export async function updateNameIndex(collection: Collection) {
+    if (await collection.indexExists("username_name")) {
+        return;
+    }
+    // A controller of an earlier version that still runs can add a duplicate before the index exists. Then try again once.
+    for (let attempt = 1; ; attempt++) {
+        await removeInvalidAndDuplicateNames(collection);
+        try {
+            await collection.createIndex({username: 1, name: 1}, {name: "username_name", unique: true});
+            break;
+        } catch (err) {
+            if (attempt > 1 || (err as {code?: number}).code !== 11000) {
+                logger.error(`Could not create username_name index for collection ${collection.collectionName}: ${err}`);
+                throw err;
+            }
+        }
+    }
+    logger.info(`Created username_name index for collection ${collection.collectionName}`);
+}
+
+// A name from a request must be a string. Another type, such as {"$ne": "x"}, would become a query operator.
+function isValidName(name: unknown): name is string {
+    return typeof name === "string" && name.length > 0;
+}
+
 async function createOrGetCollection(db: Db, collectionName: string) {
     const collectionExists = await db.listCollections({name: collectionName}, {nameOnly: true}).hasNext();
     if (collectionExists) {
@@ -87,6 +130,8 @@ export async function initDB() {
             await updateUsernameIndex(snippetsCollection, false);
             await updateUsernameIndex(workspacesCollection, false);
             await updateUsernameIndex(preferenceCollection, true);
+            await updateNameIndex(layoutsCollection);
+            await updateNameIndex(snippetsCollection);
 
             logger.info(`Connected to ${client.options.dbName} on ${client.options.hosts} (Authenticated: ${client.options.credentials ? "Yes" : "No"})`);
         } catch (err) {
@@ -254,7 +299,7 @@ async function handleSetLayout(req: AuthenticatedRequest, res: Response, next: N
     const layoutName = req.body?.layoutName;
     const layout = req.body?.layout;
     // Check for malformed update
-    if (!layoutName || !layout || layout.layoutVersion !== LAYOUT_SCHEMA_VERSION) {
+    if (!isValidName(layoutName) || !layout || layout.layoutVersion !== LAYOUT_SCHEMA_VERSION) {
         return next({statusCode: 400, message: "Malformed layout update"});
     }
 
@@ -270,7 +315,7 @@ async function handleSetLayout(req: AuthenticatedRequest, res: Response, next: N
     }
 
     try {
-        const updateResult = await layoutsCollection.updateOne({username: req.username, name: layoutName, layout}, {$set: {layout}}, {upsert: true});
+        const updateResult = await layoutsCollection.updateOne({username: req.username, name: layoutName}, {$set: {layout}}, {upsert: true});
         if (updateResult.acknowledged) {
             res.json({success: true});
         } else {
@@ -292,6 +337,10 @@ async function handleClearLayout(req: AuthenticatedRequest, res: Response, next:
     }
 
     const layoutName = req.body?.layoutName;
+    if (!isValidName(layoutName)) {
+        return next({statusCode: 400, message: "Malformed layout name"});
+    }
+
     try {
         const deleteResult = await layoutsCollection.deleteOne({
             username: req.username,
@@ -349,7 +398,7 @@ async function handleSetSnippet(req: AuthenticatedRequest, res: Response, next: 
     const snippetName = req.body?.snippetName;
     const snippet = req.body?.snippet;
     // Check for malformed update
-    if (!snippetName || !snippet || snippet.snippetVersion !== SNIPPET_SCHEMA_VERSION) {
+    if (!isValidName(snippetName) || !snippet || snippet.snippetVersion !== SNIPPET_SCHEMA_VERSION) {
         return next({statusCode: 400, message: "Malformed snippet update"});
     }
 
@@ -365,7 +414,7 @@ async function handleSetSnippet(req: AuthenticatedRequest, res: Response, next: 
     }
 
     try {
-        const updateResult = await snippetsCollection.updateOne({username: req.username, name: snippetName, snippet}, {$set: {snippet}}, {upsert: true});
+        const updateResult = await snippetsCollection.updateOne({username: req.username, name: snippetName}, {$set: {snippet}}, {upsert: true});
         if (updateResult.acknowledged) {
             res.json({success: true});
         } else {
@@ -387,6 +436,10 @@ async function handleClearSnippet(req: AuthenticatedRequest, res: Response, next
     }
 
     const snippetName = req.body?.snippetName;
+    if (!isValidName(snippetName)) {
+        return next({statusCode: 400, message: "Malformed snippet name"});
+    }
+
     try {
         const deleteResult = await snippetsCollection.deleteOne({
             username: req.username,
@@ -413,6 +466,9 @@ async function handleClearWorkspace(req: AuthenticatedRequest, res: Response, ne
     }
 
     const workspaceName = req.body?.workspaceName;
+    if (!isValidName(workspaceName)) {
+        return next({statusCode: 400, message: "Malformed workspace name"});
+    }
     // TODO: handle CRUD with workspace ID instead of name
     // const workspaceId = req.body?.id;
 
@@ -547,7 +603,7 @@ async function handleSetWorkspace(req: AuthenticatedRequest, res: Response, next
     const workspaceName = req.body?.workspaceName;
     const workspace = req.body?.workspace;
     // Check for malformed update
-    if (!workspaceName || !workspace || workspace.workspaceVersion !== WORKSPACE_SCHEMA_VERSION) {
+    if (!isValidName(workspaceName) || !workspace || workspace.workspaceVersion !== WORKSPACE_SCHEMA_VERSION) {
         return next({statusCode: 400, message: "Malformed workspace update"});
     }
 
