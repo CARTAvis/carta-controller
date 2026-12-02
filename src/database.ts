@@ -81,6 +81,10 @@ export async function initDB() {
     }
 }
 
+export async function closeDB() {
+    await client?.close();
+}
+
 async function handleGetPreferences(req: AuthenticatedRequest, res: Response, next: NextFunction) {
     if (!req.username) {
         return next({statusCode: 403, message: "Invalid username"});
