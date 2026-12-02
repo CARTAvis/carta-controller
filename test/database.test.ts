@@ -10,6 +10,8 @@ const testConfig = vi.hoisted(() => ({
     databaseName: `carta_controller_test_${process.pid}`,
     maxItemSize: 8 * 1024 * 1024
 }));
+// The limits of each user, which a test can set. The code reads them from ServerConfig at each save.
+const testLimits = testConfig as {maxWorkspacesPerUser?: number; maxLayoutsPerUser?: number; maxSnippetsPerUser?: number; maxDatabaseSizePerUser?: number};
 
 vi.mock("../src/config", () => ({
     ServerConfig: {database: testConfig},
@@ -72,6 +74,10 @@ describe.skipIf(!testConfig.uri)("database routes", () => {
         for (const name of ["layouts", "snippets", "workspaces"]) {
             await db.collection(name).deleteMany({});
         }
+        delete testLimits.maxWorkspacesPerUser;
+        delete testLimits.maxLayoutsPerUser;
+        delete testLimits.maxSnippetsPerUser;
+        delete testLimits.maxDatabaseSizePerUser;
     });
 
     test("saves a workspace of version 2", async () => {
@@ -218,5 +224,64 @@ describe.skipIf(!testConfig.uri)("database routes", () => {
 
         expect(await collection.find({}, {projection: {_id: 0}}).toArray()).toEqual([{username: "alice", name: "x", layout: "v1"}]);
         expect(await collection.indexExists("username_name")).toBe(true);
+    });
+
+    test("refuses a new layout when the user stores the most layouts, and accepts saving over one", async () => {
+        testLimits.maxLayoutsPerUser = 2;
+        const save = (name: string, user = "alice") => request("PUT", "/layout", {layoutName: name, layout: layout("image-view")}, user);
+        expect((await save("a")).status).toBe(200);
+        expect((await save("b")).status).toBe(200);
+
+        const refused = await save("c");
+        expect(refused.status).toBe(403);
+        expect(refused.body.message).toBe("You can store at most 2 layouts. Delete one, or save over an existing one.");
+
+        expect((await save("a")).status).toBe(200);
+        expect((await save("c", "bob")).status).toBe(200);
+        expect((await request("DELETE", "/layout", {layoutName: "a"})).status).toBe(200);
+        expect((await save("c")).status).toBe(200);
+    });
+
+    test.each([
+        ["snippet", "maxSnippetsPerUser", {snippetName: "b", snippet: snippet("a")}, {snippetName: "a", snippet: snippet("a")}],
+        ["workspace", "maxWorkspacesPerUser", {workspaceName: "b", workspace: {workspaceVersion: 2, frontendVersion: "6.1.0", files: []}}, {workspaceName: "a", workspace: {workspaceVersion: 2, frontendVersion: "6.1.0", files: []}}]
+    ] as const)("refuses a new %s over %s", async (kind, limit, newItem, existingItem) => {
+        testLimits[limit] = 1;
+        expect((await request("PUT", `/${kind}`, existingItem)).status).toBe(200);
+        expect((await request("PUT", `/${kind}`, newItem)).status).toBe(403);
+        expect((await request("PUT", `/${kind}`, existingItem)).status).toBe(200);
+    });
+
+    test("refuses a save that makes the stored data of the user larger than the limit, unless it does not add to it", async () => {
+        const save = (name: string, thumbnailSize: number, user = "alice") =>
+            request("PUT", "/workspace", {workspaceName: name, workspace: {workspaceVersion: 2, frontendVersion: "6.1.0", files: [], thumbnail: "a".repeat(thumbnailSize)}}, user);
+        expect((await save("a", 10_000)).status).toBe(200);
+        expect((await request("PUT", "/snippet", {snippetName: "s", snippet: snippet("a".repeat(10_000))})).status).toBe(200);
+        expect((await request("PUT", "/layout", {layoutName: "l", layout: layout("image-view")})).status).toBe(200);
+        testLimits.maxDatabaseSizePerUser = 25_000;
+
+        const refused = await save("b", 10_000);
+        expect(refused.status).toBe(403);
+        expect(refused.body.message).toBe("You can store at most 25 kB of workspaces, layouts and snippets. Delete some of them to save more.");
+        expect((await save("b", 10_000, "bob")).status).toBe(200);
+        expect((await save("a", 14_000)).status).toBe(200);
+        expect((await save("a", 15_000)).status).toBe(403);
+
+        // A user who is over the limit can still save over an item without making it larger
+        testLimits.maxDatabaseSizePerUser = 1_000;
+        expect((await save("a", 14_000)).status).toBe(200);
+        expect((await save("a", 5_000)).status).toBe(200);
+        expect((await save("c", 10)).status).toBe(403);
+    });
+
+    test("saves over a shared workspace when the user is over the size limit, unless the workspace grows", async () => {
+        const workspace = (thumbnailSize: number) => ({workspaceVersion: 2, frontendVersion: "6.1.0", files: [], thumbnail: "a".repeat(thumbnailSize)});
+        expect((await request("PUT", "/workspace", {workspaceName: "a", workspace: workspace(10_000)})).status).toBe(200);
+        await db.collection("workspaces").updateOne({username: "alice", name: "a"}, {$set: {shared: true}});
+        testLimits.maxDatabaseSizePerUser = 1_000;
+
+        expect((await request("PUT", "/workspace", {workspaceName: "a", workspace: workspace(10_000)})).status).toBe(200);
+        // The stored document has `shared`, which the saved workspace does not have. A larger workspace still counts as growing.
+        expect((await request("PUT", "/workspace", {workspaceName: "a", workspace: workspace(10_009)})).status).toBe(403);
     });
 });
