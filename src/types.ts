@@ -100,6 +100,8 @@ export interface CartaServerConfig {
         databaseName?: string;
         // Whether user data is stored in the database
         enabled?: boolean;
+        // The largest request that saves user data, in bytes
+        maxItemSize: number;
     };
     // Port to listen on. It is advised to listen on a port other than 80 or 443, behind an SSL proxy
     serverPort: number | string;
