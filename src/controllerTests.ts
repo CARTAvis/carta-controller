@@ -24,7 +24,10 @@ export async function runTests(username: string) {
         testUid(username);
         testToken(ServerConfig.authProviders.pam, username);
     }
-    await testDatabase();
+    // OpenID Connect token refresh uses the database even when user data is not stored in it
+    if (ServerConfig.database.enabled !== false || ServerConfig.authProviders?.oidc) {
+        await testDatabase();
+    }
     if (ServerConfig.backendLogFileTemplate) {
         await testLog(username);
     }
