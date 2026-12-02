@@ -102,6 +102,12 @@ export interface CartaServerConfig {
         enabled?: boolean;
         // The largest request that saves user data, in bytes
         maxItemSize: number;
+        // How much each user can store. There is no limit when a value is undefined.
+        maxWorkspacesPerUser?: number;
+        maxLayoutsPerUser?: number;
+        maxSnippetsPerUser?: number;
+        // The total size of the workspaces, layouts and snippets of a user, in bytes
+        maxDatabaseSizePerUser?: number;
     };
     // Port to listen on. It is advised to listen on a port other than 80 or 443, behind an SSL proxy
     serverPort: number | string;
