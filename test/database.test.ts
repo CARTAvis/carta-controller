@@ -1,6 +1,6 @@
 import type {AddressInfo} from "node:net";
 import express, {type NextFunction, type Request, type Response} from "express";
-import {type Db, MongoClient} from "mongodb";
+import {type Collection, type Db, MongoClient} from "mongodb";
 import {afterAll, beforeAll, beforeEach, describe, expect, test, vi} from "vitest";
 import winston from "winston";
 
@@ -29,6 +29,7 @@ describe.skipIf(!testConfig.uri)("database routes", () => {
     let db: Db;
     let baseUrl: string;
     let server: ReturnType<express.Express["listen"]>;
+    let updateNameIndex: (collection: Collection) => Promise<void>;
 
     // An empty user sends the request without one
     const request = async (method: string, path: string, body?: unknown, user = "alice") => {
@@ -43,7 +44,8 @@ describe.skipIf(!testConfig.uri)("database routes", () => {
     beforeAll(async () => {
         const {logger} = await import("../src/util");
         logger.add(new winston.transports.Console({silent: true}));
-        const {databaseRouter, initDB} = await import("../src/database");
+        const {databaseRouter, initDB, updateNameIndex: update} = await import("../src/database");
+        updateNameIndex = update;
         await initDB();
 
         const app = express();
@@ -129,5 +131,128 @@ describe.skipIf(!testConfig.uri)("database routes", () => {
             expect((await request("PUT", "/preferences", {[key]: "x".repeat(7_000_000)})).status).toBe(200);
         }
         expect((await request("PUT", "/preferences", {c: "x".repeat(7_000_000)})).status).toBe(413);
+    });
+
+    const layout = (widget: string) => ({layoutVersion: 2, docked: {type: "row", content: [{type: "component", id: widget}]}, floating: []});
+    const snippet = (code: string) => ({snippetVersion: 1, frontendVersion: "6.1.0", code});
+
+    test.each([
+        ["layout", layout("image-view"), layout("render-config")],
+        ["snippet", snippet("a"), snippet("b")]
+    ])("replaces a %s saved under an existing name, and deletes it", async (kind, first, second) => {
+        expect((await request("PUT", `/${kind}`, {[`${kind}Name`]: "x", [kind]: first})).status).toBe(200);
+        expect((await request("PUT", `/${kind}`, {[`${kind}Name`]: "x", [kind]: second})).status).toBe(200);
+        expect(await db.collection(`${kind}s`).countDocuments({username: "alice"})).toBe(1);
+        expect((await request("GET", `/${kind}s`)).body[`${kind}s`]).toEqual({x: second});
+
+        expect((await request("DELETE", `/${kind}`, {[`${kind}Name`]: "x"})).status).toBe(200);
+        expect((await request("GET", `/${kind}s`)).body[`${kind}s`]).toEqual({});
+    });
+
+    test.each([
+        ["PUT", "/layout", {layoutName: {$ne: "x"}, layout: layout("image-view")}],
+        ["DELETE", "/layout", {layoutName: {$ne: "x"}}],
+        ["DELETE", "/layout", {}],
+        ["PUT", "/snippet", {snippetName: {$ne: "x"}, snippet: snippet("a")}],
+        ["DELETE", "/snippet", {snippetName: {$ne: "x"}}],
+        ["PUT", "/workspace", {workspaceName: {$ne: "x"}, workspace: {workspaceVersion: 2, frontendVersion: "6.1.0", files: []}}],
+        ["DELETE", "/workspace", {workspaceName: {$ne: "x"}}]
+    ])("refuses %s %s with a name that is not a string: %o", async (method, path, body) => {
+        const stored = {
+            layouts: {username: "alice", name: "y", layout: layout("image-view")},
+            snippets: {username: "alice", name: "y", snippet: snippet("a")},
+            workspaces: {username: "alice", name: "y", workspace: {workspaceVersion: 2, frontendVersion: "6.1.0", files: []}}
+        };
+        for (const [name, document] of Object.entries(stored)) {
+            await db.collection(name).insertOne({...document});
+        }
+
+        expect((await request(method, path, body)).status).toBe(400);
+        for (const [name, document] of Object.entries(stored)) {
+            expect(
+                await db
+                    .collection(name)
+                    .find({}, {projection: {_id: 0}})
+                    .toArray()
+            ).toEqual([document]);
+        }
+    });
+
+    test("removes the stored copies of a name, keeping the newest, before adding the unique index", async () => {
+        const collection = db.collection("old_layouts");
+        await collection.insertMany([
+            {username: "alice", name: "x", layout: "v1"},
+            {username: "alice", name: "x", layout: "v2"},
+            {username: "alice", name: "x", layout: "v3"},
+            {username: "alice", name: "y", layout: "v1"},
+            {username: "bob", name: "x", layout: "v1"}
+        ]);
+
+        await updateNameIndex(collection);
+
+        const documents = await collection.find({}, {projection: {_id: 0}}).toArray();
+        expect(documents).toEqual([
+            {username: "alice", name: "x", layout: "v3"},
+            {username: "alice", name: "y", layout: "v1"},
+            {username: "bob", name: "x", layout: "v1"}
+        ]);
+        await expect(collection.insertOne({username: "alice", name: "x", layout: "v4"})).rejects.toThrow(/duplicate key/);
+    });
+
+    test("keeps a copy of a name that another controller adds while the stored copies are removed", async () => {
+        const stored = db.collection("racing_layouts");
+        await stored.insertMany([
+            {username: "alice", name: "x", layout: "v1"},
+            {username: "alice", name: "x", layout: "v2"}
+        ]);
+        // A controller of an earlier version adds a newer copy after the copies of each name are counted
+        let added = false;
+        const collection = new Proxy(stored, {
+            get(target, property) {
+                if (property === "aggregate") {
+                    return (...args: Parameters<Collection["aggregate"]>) => {
+                        const cursor = target.aggregate(...args);
+                        return {
+                            toArray: async () => {
+                                const result = await cursor.toArray();
+                                if (!added) {
+                                    added = true;
+                                    await target.insertOne({username: "alice", name: "x", layout: "v3"});
+                                }
+                                return result;
+                            }
+                        };
+                    };
+                }
+                const value = Reflect.get(target, property);
+                return typeof value === "function" ? value.bind(target) : value;
+            }
+        });
+
+        await updateNameIndex(collection);
+
+        expect(await stored.find({}, {projection: {_id: 0}}).toArray()).toEqual([{username: "alice", name: "x", layout: "v3"}]);
+        expect(await stored.indexExists("username_name")).toBe(true);
+    });
+
+    test("removes the stored documents without a valid user or name before adding the unique index", async () => {
+        const collection = db.collection("invalid_layouts");
+        // An earlier version stored any name that is not empty, such as an array. Arrays that share an item break the unique index.
+        await collection.insertMany([
+            {username: "alice", name: ["x", "y"], layout: "v1"},
+            {username: "alice", name: ["x", "z"], layout: "v1"},
+            {username: "alice", name: "x", layout: "v1"},
+            {username: "alice", layout: "v1"},
+            {username: "alice", name: "", layout: "v1"},
+            {username: "alice", name: {$ne: "x"}, layout: "v1"},
+            // A missing user and a null user are both null in the index
+            {name: "x", layout: "v1"},
+            {username: null, name: "x", layout: "v1"}
+        ]);
+
+        await updateNameIndex(collection);
+
+        expect(await collection.find({}, {projection: {_id: 0}}).toArray()).toEqual([{username: "alice", name: "x", layout: "v1"}]);
+        expect(await collection.indexExists("username_name")).toBe(true);
     });
 });
