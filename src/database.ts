@@ -101,6 +101,15 @@ function isValidName(name: unknown): name is string {
     return typeof name === "string" && name.length > 0;
 }
 
+// Writes a size in bytes as the frontend does, where 1 KB is 1024 bytes and 1 MB is 1024 KB
+function formatSize(bytes: number) {
+    if (bytes < 1024) {
+        return `${bytes} bytes`;
+    }
+    const kilobytes = (bytes / 1024).toFixed(1);
+    return Number(kilobytes) < 1024 ? `${kilobytes} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
 // Returns the total size of the stored documents of a user that match the filter, in bytes.
 async function storedSize(collection: Collection, filter: Document) {
     const [result] = await collection.aggregate([{$match: filter}, {$group: {_id: null, size: {$sum: {$bsonSize: "$$ROOT"}}}}]).toArray();
@@ -125,7 +134,10 @@ async function checkUserLimits(collection: Collection, kind: "workspace" | "layo
     if (maxCount !== undefined && !(await collection.countDocuments(filter, {limit: 1}))) {
         const count = await collection.countDocuments({username: document.username});
         if (count >= maxCount) {
-            return `You can store at most ${maxCount} ${kind}s. Delete one, or save over an existing one.`;
+            if (maxCount === 0) {
+                return `You cannot store new ${kind}s.`;
+            }
+            return `You can store at most ${maxCount} ${maxCount === 1 ? kind : `${kind}s`}. Delete one, or save over an existing one.`;
         }
     }
 
@@ -138,8 +150,7 @@ async function checkUserLimits(collection: Collection, kind: "workspace" | "layo
         const [stored] = await collection.aggregate([{$match: filter}, {$project: {itemSize: {$bsonSize: {item: `$${kind}`}}}}]).toArray();
         const added = stored ? BSON.calculateObjectSize({item: document[kind]}) - (stored.itemSize as number) : documentSize(document);
         if (total + added > maxSize && added > 0) {
-            const size = maxSize < 1000 ? `${maxSize} bytes` : maxSize < 1_000_000 ? `${Math.round(maxSize / 1000)} kB` : `${(maxSize / 1_000_000).toFixed(1)} MB`;
-            return `You can store at most ${size} of workspaces, layouts and snippets. Delete some of them to save more.`;
+            return `You can store at most ${formatSize(maxSize)} of workspaces, layouts and snippets. Delete some of them to save more.`;
         }
     }
     return undefined;

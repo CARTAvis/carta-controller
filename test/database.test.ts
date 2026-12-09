@@ -284,8 +284,34 @@ describe.skipIf(!testConfig.uri)("database routes", () => {
     ] as const)("refuses a new %s over %s", async (kind, limit, newItem, existingItem) => {
         testLimits[limit] = 1;
         expect((await request("PUT", `/${kind}`, existingItem)).status).toBe(200);
-        expect((await request("PUT", `/${kind}`, newItem)).status).toBe(403);
+        const refused = await request("PUT", `/${kind}`, newItem);
+        expect(refused.status).toBe(403);
+        expect(refused.body.message).toBe(`You can store at most 1 ${kind}. Delete one, or save over an existing one.`);
         expect((await request("PUT", `/${kind}`, existingItem)).status).toBe(200);
+    });
+
+    test("refuses every new layout with a limit of 0, and accepts saving over a stored one", async () => {
+        expect((await request("PUT", "/layout", {layoutName: "a", layout: layout("image-view")})).status).toBe(200);
+        testLimits.maxLayoutsPerUser = 0;
+
+        const refused = await request("PUT", "/layout", {layoutName: "b", layout: layout("image-view")});
+        expect(refused.status).toBe(403);
+        expect(refused.body.message).toBe("You cannot store new layouts.");
+        expect((await request("PUT", "/layout", {layoutName: "a", layout: layout("image-view")})).status).toBe(200);
+    });
+
+    test.each([
+        [1023, "1023 bytes"],
+        [1024, "1.0 KB"],
+        [1_048_000, "1023.4 KB"],
+        [1_048_550, "1.0 MB"],
+        [5_242_880, "5.0 MB"]
+    ])("writes a size limit of %i bytes as %s", async (maxSize, text) => {
+        expect((await request("PUT", "/layout", {layoutName: "a", layout: layout("image-view")})).status).toBe(200);
+        testLimits.maxDatabaseSizePerUser = maxSize;
+        const refused = await request("PUT", "/snippet", {snippetName: "s", snippet: snippet("a".repeat(maxSize))});
+        expect(refused.status).toBe(403);
+        expect(refused.body.message).toBe(`You can store at most ${text} of workspaces, layouts and snippets. Delete some of them to save more.`);
     });
 
     test("refuses a save that makes the stored data of the user larger than the limit, unless it does not add to it", async () => {
@@ -298,7 +324,7 @@ describe.skipIf(!testConfig.uri)("database routes", () => {
 
         const refused = await save("b", 10_000);
         expect(refused.status).toBe(403);
-        expect(refused.body.message).toBe("You can store at most 25 kB of workspaces, layouts and snippets. Delete some of them to save more.");
+        expect(refused.body.message).toBe("You can store at most 24.4 KB of workspaces, layouts and snippets. Delete some of them to save more.");
         expect((await save("b", 10_000, "bob")).status).toBe(200);
         expect((await save("a", 14_000)).status).toBe(200);
         expect((await save("a", 15_000)).status).toBe(403);
