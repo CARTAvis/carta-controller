@@ -58,7 +58,8 @@ function saveError(err: unknown, tooLargeMessage: string, otherMessage: string) 
 }
 
 // Removes the documents whose user or name is not a non-empty string, and the documents that repeat a user and a
-// name. Of the documents that repeat a user and a name, it keeps the one with the newest _id. No user can read a
+// name. Of the documents that repeat a user and a name, it keeps the one with the newest _id. It removes only the
+// copies older than that one, so a newer copy that another controller adds meanwhile is kept. No user can read a
 // document whose user or name is not a string, and such a value can make the unique index fail.
 async function removeInvalidAndDuplicateNames(collection: Collection) {
     const isInvalid = (field: string) => [{$ne: [{$type: field}, "string"]}, {$eq: [field, ""]}];
@@ -69,7 +70,7 @@ async function removeInvalidAndDuplicateNames(collection: Collection) {
     const duplicates = await collection.aggregate([{$group: {_id: {username: "$username", name: "$name"}, newestId: {$max: "$_id"}, count: {$sum: 1}}}, {$match: {count: {$gt: 1}}}], {allowDiskUse: true}).toArray();
     for (const duplicate of duplicates) {
         const {username, name} = duplicate._id;
-        const deleteResult = await collection.deleteMany({username, name, _id: {$ne: duplicate.newestId}});
+        const deleteResult = await collection.deleteMany({username, name, _id: {$lt: duplicate.newestId}});
         logger.info(`Removed ${deleteResult.deletedCount} older copies of '${name}' of user ${username} from collection ${collection.collectionName}`);
     }
 }

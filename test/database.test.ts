@@ -199,6 +199,42 @@ describe.skipIf(!testConfig.uri)("database routes", () => {
         await expect(collection.insertOne({username: "alice", name: "x", layout: "v4"})).rejects.toThrow(/duplicate key/);
     });
 
+    test("keeps a copy of a name that another controller adds while the stored copies are removed", async () => {
+        const stored = db.collection("racing_layouts");
+        await stored.insertMany([
+            {username: "alice", name: "x", layout: "v1"},
+            {username: "alice", name: "x", layout: "v2"}
+        ]);
+        // A controller of an earlier version adds a newer copy after the copies of each name are counted
+        let added = false;
+        const collection = new Proxy(stored, {
+            get(target, property) {
+                if (property === "aggregate") {
+                    return (...args: Parameters<Collection["aggregate"]>) => {
+                        const cursor = target.aggregate(...args);
+                        return {
+                            toArray: async () => {
+                                const result = await cursor.toArray();
+                                if (!added) {
+                                    added = true;
+                                    await target.insertOne({username: "alice", name: "x", layout: "v3"});
+                                }
+                                return result;
+                            }
+                        };
+                    };
+                }
+                const value = Reflect.get(target, property);
+                return typeof value === "function" ? value.bind(target) : value;
+            }
+        });
+
+        await updateNameIndex(collection);
+
+        expect(await stored.find({}, {projection: {_id: 0}}).toArray()).toEqual([{username: "alice", name: "x", layout: "v3"}]);
+        expect(await stored.indexExists("username_name")).toBe(true);
+    });
+
     test("removes the stored documents without a valid user or name before adding the unique index", async () => {
         const collection = db.collection("invalid_layouts");
         // An earlier version stored any name that is not empty, such as an array. Arrays that share an item break the unique index.
