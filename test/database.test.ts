@@ -69,7 +69,7 @@ describe.skipIf(!testConfig.uri)("database routes", () => {
     });
 
     beforeEach(async () => {
-        for (const name of ["layouts", "snippets", "workspaces"]) {
+        for (const name of ["preferences", "layouts", "snippets", "workspaces"]) {
             await db.collection(name).deleteMany({});
         }
     });
