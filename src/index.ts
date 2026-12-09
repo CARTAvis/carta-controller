@@ -50,7 +50,10 @@ if (testUser) {
     app.set("views", path.join(__dirname, "../views"));
     app.use("/api/auth", bodyParser.json(), authRouter);
     app.use("/api/server", bodyParser.json(), serverRouter);
-    app.use("/api/database", bodyParser.json(), databaseRouter);
+    // Without the user database, the frontend keeps user data in the browser and does not use these routes
+    if (RuntimeConfig.database !== "none") {
+        app.use("/api/database", bodyParser.json(), databaseRouter);
+    }
 
     app.use("/config", (_req: Request, res: Response) => {
         return res.json(RuntimeConfig);
@@ -144,7 +147,9 @@ if (testUser) {
     });
 
     async function init() {
-        await initDB();
+        if (RuntimeConfig.database !== "none") {
+            await initDB();
+        }
         const onListenStart = () => {
             logger.info(`Started listening for login requests on port ${ServerConfig.serverPort}`);
         };
