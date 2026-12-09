@@ -52,7 +52,7 @@ if (testUser) {
     app.use("/api/server", bodyParser.json(), serverRouter);
     // Without the user database, the frontend keeps user data in the browser and does not use these routes
     if (RuntimeConfig.database !== "none") {
-        app.use("/api/database", bodyParser.json(), databaseRouter);
+        app.use("/api/database", databaseRouter);
     }
 
     app.use("/config", (_req: Request, res: Response) => {

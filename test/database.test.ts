@@ -7,19 +7,20 @@ import winston from "winston";
 // These tests need a MongoDB server. They are skipped when CARTA_TEST_MONGODB_URI is not set.
 const testConfig = vi.hoisted(() => ({
     uri: process.env.CARTA_TEST_MONGODB_URI ?? "",
-    databaseName: `carta_controller_test_${process.pid}`
+    databaseName: `carta_controller_test_${process.pid}`,
+    maxItemSize: 8 * 1024 * 1024
 }));
 
 vi.mock("../src/config", () => ({
-    ServerConfig: {database: {uri: testConfig.uri, databaseName: testConfig.databaseName}},
+    ServerConfig: {database: testConfig},
     RuntimeConfig: {}
 }));
 
-// The user of a request is the value of the x-test-user header.
+// The user of a request is the value of the x-test-user header. A request without it is refused.
 vi.mock("../src/auth", () => ({
     authGuard: (req: Request & {username?: string}, _res: Response, next: NextFunction) => {
         req.username = req.header("x-test-user");
-        next();
+        next(req.username ? undefined : {statusCode: 403, message: "Not authorized"});
     }
 }));
 
@@ -29,10 +30,11 @@ describe.skipIf(!testConfig.uri)("database routes", () => {
     let baseUrl: string;
     let server: ReturnType<express.Express["listen"]>;
 
+    // An empty user sends the request without one
     const request = async (method: string, path: string, body?: unknown, user = "alice") => {
         const res = await fetch(`${baseUrl}/api/database${path}`, {
             method,
-            headers: {"content-type": "application/json", "x-test-user": user},
+            headers: {"content-type": "application/json", ...(user ? {"x-test-user": user} : {})},
             body: body === undefined ? undefined : JSON.stringify(body)
         });
         return {status: res.status, body: await res.json()};
@@ -45,7 +47,7 @@ describe.skipIf(!testConfig.uri)("database routes", () => {
         await initDB();
 
         const app = express();
-        app.use("/api/database", express.json(), databaseRouter);
+        app.use("/api/database", databaseRouter);
         app.use((err: {statusCode?: number; message?: string}, _req: Request, res: Response, _next: NextFunction) => {
             res.status(err.statusCode ?? 500).json({status: "error", message: err.message});
         });
@@ -65,7 +67,7 @@ describe.skipIf(!testConfig.uri)("database routes", () => {
     });
 
     beforeEach(async () => {
-        for (const name of ["layouts", "snippets", "workspaces"]) {
+        for (const name of ["preferences", "layouts", "snippets", "workspaces"]) {
             await db.collection(name).deleteMany({});
         }
     });
@@ -96,5 +98,36 @@ describe.skipIf(!testConfig.uri)("database routes", () => {
         const read = await request("GET", "/workspace/old");
         expect(read.status).toBe(200);
         expect(read.body.workspace).toMatchObject({name: "old", editable: true, ...workspace});
+    });
+
+    test("accepts a request up to the size limit, and refuses a larger one with 413", async () => {
+        const workspace = (thumbnailSize: number) => ({workspaceVersion: 2, frontendVersion: "6.1.0", files: [], thumbnail: "a".repeat(thumbnailSize)});
+        // A thumbnail of 150 kB is larger than the default limit of body-parser
+        const saved = await request("PUT", "/workspace", {workspaceName: "w", workspace: workspace(150_000)});
+        expect(saved.status).toBe(200);
+
+        const tooLarge = await request("PUT", "/workspace", {workspaceName: "w", workspace: workspace(testConfig.maxItemSize)});
+        expect(tooLarge.status).toBe(413);
+    });
+
+    test("refuses a request without a user before reading its body", async () => {
+        const workspace = {workspaceVersion: 2, frontendVersion: "6.1.0", files: [], thumbnail: "a".repeat(testConfig.maxItemSize)};
+        expect((await request("PUT", "/workspace", {workspaceName: "w", workspace}, "")).status).toBe(403);
+    });
+
+    test("refuses with 413 a request under the size limit that makes a document larger than MongoDB accepts", async () => {
+        // An empty string is 3 bytes in JSON, and about 13 bytes as an item of a BSON array
+        const tags = new Array(1_400_000).fill("");
+        const saved = await request("PUT", "/snippet", {snippetName: "s", snippet: {snippetVersion: 1, frontendVersion: "6.1.0", code: "", tags}});
+        expect(saved.status).toBe(413);
+        expect(await db.collection("snippets").countDocuments()).toBe(0);
+    });
+
+    test("refuses with 413 a preferences update that makes the stored preferences larger than MongoDB accepts", async () => {
+        // Each update adds a key to the stored preferences, which become larger than 16 MiB at the third one
+        for (const key of ["a", "b"]) {
+            expect((await request("PUT", "/preferences", {[key]: "x".repeat(7_000_000)})).status).toBe(200);
+        }
+        expect((await request("PUT", "/preferences", {c: "x".repeat(7_000_000)})).status).toBe(413);
     });
 });
