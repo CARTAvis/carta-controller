@@ -10,11 +10,11 @@ import {logger, noCache} from "./util";
 const PREFERENCE_SCHEMA_VERSION = 2;
 const LAYOUT_SCHEMA_VERSION = 2;
 const SNIPPET_SCHEMA_VERSION = 1;
-const WORKSPACE_SCHEMA_VERSION = 0;
+const WORKSPACE_SCHEMA_VERSION = 2;
 const preferenceSchema = require("../schemas/preferences_schema_2.json");
 const layoutSchema = require("../schemas/layout_schema_2.json");
 const snippetSchema = require("../schemas/snippet_schema_1.json");
-const workspaceSchema = require("../schemas/workspace_schema_1.json");
+const workspaceSchema = require("../schemas/workspace_schema_2.json");
 const ajv = new Ajv({useDefaults: false, strictTypes: false});
 const ajvWithDefaults = new Ajv({useDefaults: true, strictTypes: false});
 addFormats(ajv);
@@ -79,6 +79,10 @@ export async function initDB() {
         logger.emerg("Database configuration not found");
         process.exit(1);
     }
+}
+
+export async function closeDB() {
+    await client?.close();
 }
 
 async function handleGetPreferences(req: AuthenticatedRequest, res: Response, next: NextFunction) {
