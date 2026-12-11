@@ -101,6 +101,61 @@ function isValidName(name: unknown): name is string {
     return typeof name === "string" && name.length > 0;
 }
 
+// Writes a size in bytes as the frontend does, where 1 KB is 1024 bytes and 1 MB is 1024 KB
+function formatSize(bytes: number) {
+    if (bytes < 1024) {
+        return `${bytes} bytes`;
+    }
+    const kilobytes = (bytes / 1024).toFixed(1);
+    return Number(kilobytes) < 1024 ? `${kilobytes} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+// Returns the total size of the stored documents of a user that match the filter, in bytes.
+async function storedSize(collection: Collection, filter: Document) {
+    const [result] = await collection.aggregate([{$match: filter}, {$group: {_id: null, size: {$sum: {$bsonSize: "$$ROOT"}}}}]).toArray();
+    return (result?.size as number | undefined) ?? 0;
+}
+
+/**
+ * Returns why the user cannot save the item under its name, or undefined if the user can.
+ *
+ * A new name is refused when the user already stores the most items of its kind. A save is refused when it
+ * makes the total size of the workspaces, layouts and snippets of the user larger than the limit. A save that
+ * does not add to the total is accepted. So a user who is over a limit can still delete or replace items.
+ *
+ * The check and the save are separate steps, so saves sent at the same time can together go over a limit.
+ *
+ * @param document - the document that the save stores. Its item is in the field named by `kind`.
+ */
+async function checkUserLimits(collection: Collection, kind: "workspace" | "layout" | "snippet", maxCount: number | undefined, document: {username: string; name: string; [key: string]: unknown}) {
+    const maxSize = ServerConfig.database.maxDatabaseSizePerUser;
+    const filter = {username: document.username, name: document.name};
+
+    if (maxCount !== undefined && !(await collection.countDocuments(filter, {limit: 1}))) {
+        const count = await collection.countDocuments({username: document.username});
+        if (count >= maxCount) {
+            if (maxCount === 0) {
+                return `You cannot store new ${kind}s.`;
+            }
+            return `You can store at most ${maxCount} ${maxCount === 1 ? kind : `${kind}s`}. Delete one, or save over an existing one.`;
+        }
+    }
+
+    if (maxSize !== undefined) {
+        let total = 0;
+        for (const userCollection of [workspacesCollection, layoutsCollection, snippetsCollection]) {
+            total += await storedSize(userCollection, {username: document.username});
+        }
+        // A save over a stored document replaces only its item, and keeps the other fields, such as `shared`
+        const [stored] = await collection.aggregate([{$match: filter}, {$project: {itemSize: {$bsonSize: {item: `$${kind}`}}}}]).toArray();
+        const added = stored ? BSON.calculateObjectSize({item: document[kind]}) - (stored.itemSize as number) : documentSize(document);
+        if (total + added > maxSize && added > 0) {
+            return `You can store at most ${formatSize(maxSize)} of workspaces, layouts and snippets. Delete some of them to save more.`;
+        }
+    }
+    return undefined;
+}
+
 async function createOrGetCollection(db: Db, collectionName: string) {
     const collectionExists = await db.listCollections({name: collectionName}, {nameOnly: true}).hasNext();
     if (collectionExists) {
@@ -316,6 +371,10 @@ async function handleSetLayout(req: AuthenticatedRequest, res: Response, next: N
     }
 
     try {
+        const limitMessage = await checkUserLimits(layoutsCollection, "layout", ServerConfig.database.maxLayoutsPerUser, {username: req.username, name: layoutName, layout});
+        if (limitMessage) {
+            return next({statusCode: 403, message: limitMessage});
+        }
         const updateResult = await layoutsCollection.updateOne({username: req.username, name: layoutName}, {$set: {layout}}, {upsert: true});
         if (updateResult.acknowledged) {
             res.json({success: true});
@@ -415,6 +474,10 @@ async function handleSetSnippet(req: AuthenticatedRequest, res: Response, next: 
     }
 
     try {
+        const limitMessage = await checkUserLimits(snippetsCollection, "snippet", ServerConfig.database.maxSnippetsPerUser, {username: req.username, name: snippetName, snippet});
+        if (limitMessage) {
+            return next({statusCode: 403, message: limitMessage});
+        }
         const updateResult = await snippetsCollection.updateOne({username: req.username, name: snippetName}, {$set: {snippet}}, {upsert: true});
         if (updateResult.acknowledged) {
             res.json({success: true});
@@ -620,6 +683,10 @@ async function handleSetWorkspace(req: AuthenticatedRequest, res: Response, next
     }
 
     try {
+        const limitMessage = await checkUserLimits(workspacesCollection, "workspace", ServerConfig.database.maxWorkspacesPerUser, {username: req.username, name: workspaceName, workspace});
+        if (limitMessage) {
+            return next({statusCode: 403, message: limitMessage});
+        }
         const updateResult = await workspacesCollection.findOneAndUpdate({username: req.username, name: workspaceName}, {$set: {workspace}}, {upsert: true, returnDocument: "after"});
         if (updateResult.ok && updateResult.value) {
             res.json({
