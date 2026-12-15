@@ -1,6 +1,5 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import * as url from "node:url";
 import Ajv from "ajv";
 import addFormats from "ajv-formats";
 import * as JSONC from "jsonc-parser";
@@ -8,7 +7,8 @@ import _ from "lodash";
 import moment from "moment-timezone";
 import winston from "winston";
 import yargs from "yargs";
-import type {CartaCommandLineOptions, CartaRuntimeConfig, CartaServerConfig} from "./types";
+import {getRuntimeConfig} from "./runtimeConfig";
+import type {CartaCommandLineOptions, CartaServerConfig} from "./types";
 import {logger} from "./util";
 
 let timeZone: string | undefined;
@@ -207,20 +207,6 @@ if (!serverConfig.baseFolderTemplate) {
     serverConfig.baseFolderTemplate = serverConfig.rootFolderTemplate;
 }
 
-// Construct runtime config
-const runtimeConfig: CartaRuntimeConfig = {};
-runtimeConfig.dashboardAddress = serverConfig.dashboardAddress || "/dashboard";
-runtimeConfig.apiAddress = serverConfig.apiAddress || "/api";
-if (serverConfig.authProviders.external) {
-    runtimeConfig.tokenRefreshAddress = serverConfig.authProviders.external.tokenRefreshAddress;
-    runtimeConfig.logoutAddress = serverConfig.authProviders.external.logoutAddress;
-} else {
-    runtimeConfig.tokenRefreshAddress = `${runtimeConfig.apiAddress}/auth/refresh`;
-    runtimeConfig.logoutAddress = `${runtimeConfig.apiAddress}/auth/logout`;
-}
-if (runtimeConfig.tokenRefreshAddress) {
-    const authUrl = url.parse(runtimeConfig.tokenRefreshAddress);
-    runtimeConfig.authPath = authUrl.pathname ?? "";
-}
+const runtimeConfig = getRuntimeConfig(serverConfig);
 
 export {serverConfig as ServerConfig, runtimeConfig as RuntimeConfig, testUser};

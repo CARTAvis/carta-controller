@@ -98,6 +98,8 @@ export interface CartaServerConfig {
     database: {
         uri: string;
         databaseName?: string;
+        // Whether user data is stored in the database
+        enabled?: boolean;
     };
     // Port to listen on. It is advised to listen on a port other than 80 or 443, behind an SSL proxy
     serverPort: number | string;
@@ -171,6 +173,8 @@ export interface CartaCommandLineOptions {
 }
 
 export interface CartaRuntimeConfig {
+    // With "none", the frontend keeps user data in the browser
+    database: "none" | "readWrite";
     dashboardAddress?: string;
     apiAddress?: string;
     tokenRefreshAddress?: string;
