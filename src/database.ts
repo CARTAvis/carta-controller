@@ -1,7 +1,8 @@
 import Ajv from "ajv";
 import addFormats from "ajv-formats";
+import * as bodyParser from "body-parser";
 import express, {type NextFunction, type Response} from "express";
-import {type Collection, type Db, MongoClient, ObjectId} from "mongodb";
+import {BSON, type Collection, type Db, type Document, MongoClient, ObjectId} from "mongodb";
 import {authGuard} from "./auth";
 import {ServerConfig} from "./config";
 import type {AuthenticatedRequest} from "./types";
@@ -24,6 +25,9 @@ const validateLayout = ajvWithDefaults.compile(layoutSchema);
 const validateSnippet = ajvWithDefaults.compile(snippetSchema);
 const validateWorkspace = ajvWithDefaults.compile(workspaceSchema);
 
+// The size limit of a MongoDB document, in bytes
+const MAX_DOCUMENT_SIZE = 16 * 1024 * 1024;
+
 let client: MongoClient;
 let preferenceCollection: Collection;
 let layoutsCollection: Collection;
@@ -36,6 +40,21 @@ async function updateUsernameIndex(collection: Collection, unique: boolean) {
         await collection.createIndex({username: 1}, {name: "username", unique});
         logger.info(`Created username index for collection ${collection.collectionName}`);
     }
+}
+
+// Returns the size of a document that a save stores, in bytes. It includes the _id that MongoDB adds.
+// BSON stores each item of an array with its index, so the document can be much larger than the JSON request.
+function documentSize(document: Document) {
+    return BSON.calculateObjectSize({_id: new ObjectId(), ...document});
+}
+
+// Returns the error for a save that MongoDB refused. MongoDB refuses a document larger than 16 MiB with code
+// 10334. A save can make one even when it passes the size check, because it adds to the stored document.
+function saveError(err: unknown, tooLargeMessage: string, otherMessage: string) {
+    if ((err as {code?: number} | undefined)?.code === 10334) {
+        return {statusCode: 413, message: tooLargeMessage};
+    }
+    return {statusCode: 500, message: otherMessage};
 }
 
 async function createOrGetCollection(db: Db, collectionName: string) {
@@ -138,6 +157,10 @@ async function handleSetPreferences(req: AuthenticatedRequest, res: Response, ne
         return next({statusCode: 400, message: "Invalid preference update"});
     }
 
+    if (documentSize({username: req.username, ...(update as Document)}) > MAX_DOCUMENT_SIZE) {
+        return next({statusCode: 413, message: "The preferences are too large to store"});
+    }
+
     try {
         const updateResult = await preferenceCollection.updateOne({username: req.username}, {$set: update}, {upsert: true});
         if (updateResult.acknowledged) {
@@ -149,7 +172,7 @@ async function handleSetPreferences(req: AuthenticatedRequest, res: Response, ne
         }
     } catch (err) {
         logger.debug(err);
-        return next({statusCode: 500, message: "Error updating preferences"});
+        return next(saveError(err, "The preferences are too large to store", "Error updating preferences"));
     }
 }
 
@@ -242,6 +265,10 @@ async function handleSetLayout(req: AuthenticatedRequest, res: Response, next: N
         return next({statusCode: 400, message: "Invalid layout update"});
     }
 
+    if (documentSize({username: req.username, name: layoutName, layout}) > MAX_DOCUMENT_SIZE) {
+        return next({statusCode: 413, message: "The layout is too large to store"});
+    }
+
     try {
         const updateResult = await layoutsCollection.updateOne({username: req.username, name: layoutName, layout}, {$set: {layout}}, {upsert: true});
         if (updateResult.acknowledged) {
@@ -251,7 +278,7 @@ async function handleSetLayout(req: AuthenticatedRequest, res: Response, next: N
         }
     } catch (err) {
         logger.debug(err);
-        return next({statusCode: 500, message: "Error updating layout"});
+        return next(saveError(err, "The layout is too large to store", "Error updating layout"));
     }
 }
 
@@ -333,6 +360,10 @@ async function handleSetSnippet(req: AuthenticatedRequest, res: Response, next: 
         return next({statusCode: 400, message: "Invalid snippet update"});
     }
 
+    if (documentSize({username: req.username, name: snippetName, snippet}) > MAX_DOCUMENT_SIZE) {
+        return next({statusCode: 413, message: "The snippet is too large to store"});
+    }
+
     try {
         const updateResult = await snippetsCollection.updateOne({username: req.username, name: snippetName, snippet}, {$set: {snippet}}, {upsert: true});
         if (updateResult.acknowledged) {
@@ -342,7 +373,7 @@ async function handleSetSnippet(req: AuthenticatedRequest, res: Response, next: 
         }
     } catch (err) {
         logger.debug(err);
-        return next({statusCode: 500, message: "Error updating snippet"});
+        return next(saveError(err, "The snippet is too large to store", "Error updating snippet"));
     }
 }
 
@@ -527,6 +558,10 @@ async function handleSetWorkspace(req: AuthenticatedRequest, res: Response, next
         return next({statusCode: 400, message: "Invalid workspace update"});
     }
 
+    if (documentSize({username: req.username, name: workspaceName, workspace}) > MAX_DOCUMENT_SIZE) {
+        return next({statusCode: 413, message: "The workspace is too large to store"});
+    }
+
     try {
         const updateResult = await workspacesCollection.findOneAndUpdate({username: req.username, name: workspaceName}, {$set: {workspace}}, {upsert: true, returnDocument: "after"});
         if (updateResult.ok && updateResult.value) {
@@ -545,7 +580,7 @@ async function handleSetWorkspace(req: AuthenticatedRequest, res: Response, next
         }
     } catch (err) {
         logger.debug(err);
-        return next({statusCode: 500, message: "Error updating workspace"});
+        return next(saveError(err, "The workspace is too large to store", "Error updating workspace"));
     }
 }
 
@@ -585,22 +620,26 @@ async function handleShareWorkspace(req: AuthenticatedRequest, res: Response, ne
 
 export const databaseRouter = express.Router();
 
-databaseRouter.get("/preferences", authGuard, noCache, handleGetPreferences);
-databaseRouter.put("/preferences", authGuard, noCache, handleSetPreferences);
-databaseRouter.delete("/preferences", authGuard, noCache, handleClearPreferences);
+// Check the user before reading the body. A saved workspace includes a thumbnail, so it is often larger
+// than the default limit of 100 kB.
+databaseRouter.use(authGuard, noCache, bodyParser.json({limit: ServerConfig.database.maxItemSize}));
 
-databaseRouter.get("/layouts", authGuard, noCache, handleGetLayouts);
-databaseRouter.put("/layout", authGuard, noCache, handleSetLayout);
-databaseRouter.delete("/layout", authGuard, noCache, handleClearLayout);
+databaseRouter.get("/preferences", handleGetPreferences);
+databaseRouter.put("/preferences", handleSetPreferences);
+databaseRouter.delete("/preferences", handleClearPreferences);
 
-databaseRouter.get("/snippets", authGuard, noCache, handleGetSnippets);
-databaseRouter.put("/snippet", authGuard, noCache, handleSetSnippet);
-databaseRouter.delete("/snippet", authGuard, noCache, handleClearSnippet);
+databaseRouter.get("/layouts", handleGetLayouts);
+databaseRouter.put("/layout", handleSetLayout);
+databaseRouter.delete("/layout", handleClearLayout);
 
-databaseRouter.post("/share/workspace/:id", authGuard, noCache, handleShareWorkspace);
+databaseRouter.get("/snippets", handleGetSnippets);
+databaseRouter.put("/snippet", handleSetSnippet);
+databaseRouter.delete("/snippet", handleClearSnippet);
 
-databaseRouter.get("/list/workspaces", authGuard, noCache, handleGetWorkspaceList);
-databaseRouter.get("/workspace/key/:key", authGuard, noCache, handleGetWorkspaceByKey);
-databaseRouter.get("/workspace/:name", authGuard, noCache, handleGetWorkspaceByName);
-databaseRouter.put("/workspace", authGuard, noCache, handleSetWorkspace);
-databaseRouter.delete("/workspace", authGuard, noCache, handleClearWorkspace);
+databaseRouter.post("/share/workspace/:id", handleShareWorkspace);
+
+databaseRouter.get("/list/workspaces", handleGetWorkspaceList);
+databaseRouter.get("/workspace/key/:key", handleGetWorkspaceByKey);
+databaseRouter.get("/workspace/:name", handleGetWorkspaceByName);
+databaseRouter.put("/workspace", handleSetWorkspace);
+databaseRouter.delete("/workspace", handleClearWorkspace);
