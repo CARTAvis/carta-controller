@@ -16,9 +16,17 @@ jobs:
       matrix:
         node: ['22', '24.11.0']
 
+    services:
+      mongodb:
+        image: mongo:7
+        ports:
+          - 27017:27017
+
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          submodules: true
 
       - name: Setup Node.js ${{ matrix.node }}
         uses: actions/setup-node@v3
@@ -41,3 +49,5 @@ jobs:
 
       - name: Run unit tests
         run: npm run unit-test
+        env:
+          CARTA_TEST_MONGODB_URI: mongodb://localhost:27017
