@@ -108,6 +108,26 @@ describe.skipIf(!testConfig.uri)("database routes", () => {
         expect(read.body.workspace).toMatchObject({name: "old", editable: true, ...workspace});
     });
 
+    describe.each([
+        ["workspace", "workspaceName", {workspaceVersion: 2, frontendVersion: "6.1.0", files: []}],
+        ["layout", "layoutName", {layoutVersion: 2, docked: {type: "row", content: [{type: "component", id: "image-view"}]}, floating: []}],
+        ["snippet", "snippetName", {snippetVersion: 1, frontendVersion: "6.1.0", code: ""}]
+    ])("a %s name that the backend refuses", (type, nameField, item) => {
+        test.each(["a/b", "../a", "a\0b"])("is refused: %j", async name => {
+            const saved = await request("PUT", `/${type}`, {[nameField]: name, [type]: item});
+            expect(saved.status).toBe(400);
+            expect(await db.collection(`${type}s`).countDocuments()).toBe(0);
+            // The same item is accepted under another name
+            expect((await request("PUT", `/${type}`, {[nameField]: "a#b?c", [type]: item})).status).toBe(200);
+        });
+
+        test("can be deleted when it is already stored", async () => {
+            await db.collection(`${type}s`).insertOne({username: "alice", name: "a/b", [type]: item});
+            expect((await request("DELETE", `/${type}`, {[nameField]: "a/b"})).status).toBe(200);
+            expect(await db.collection(`${type}s`).countDocuments()).toBe(0);
+        });
+    });
+
     test("accepts a request up to the size limit, and refuses a larger one with 413", async () => {
         const workspace = (thumbnailSize: number) => ({workspaceVersion: 2, frontendVersion: "6.1.0", files: [], thumbnail: "a".repeat(thumbnailSize)});
         // A thumbnail of 150 kB is larger than the default limit of body-parser
