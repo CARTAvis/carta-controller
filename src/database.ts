@@ -101,6 +101,12 @@ function isValidName(name: unknown): name is string {
     return typeof name === "string" && name.length > 0;
 }
 
+// The backend stores an item in a file with its name, so it refuses a slash and a NUL. Refuse them here too, so that an item
+// saved here can move to a backend. Items already stored under such a name can still be read and deleted.
+function isValidNewName(name: unknown): name is string {
+    return isValidName(name) && !/[/\0]/.test(name);
+}
+
 async function createOrGetCollection(db: Db, collectionName: string) {
     const collectionExists = await db.listCollections({name: collectionName}, {nameOnly: true}).hasNext();
     if (collectionExists) {
@@ -300,7 +306,7 @@ async function handleSetLayout(req: AuthenticatedRequest, res: Response, next: N
     const layoutName = req.body?.layoutName;
     const layout = req.body?.layout;
     // Check for malformed update
-    if (!isValidName(layoutName) || !layout || layout.layoutVersion !== LAYOUT_SCHEMA_VERSION) {
+    if (!isValidNewName(layoutName) || !layout || layout.layoutVersion !== LAYOUT_SCHEMA_VERSION) {
         return next({statusCode: 400, message: "Malformed layout update"});
     }
 
@@ -399,7 +405,7 @@ async function handleSetSnippet(req: AuthenticatedRequest, res: Response, next: 
     const snippetName = req.body?.snippetName;
     const snippet = req.body?.snippet;
     // Check for malformed update
-    if (!isValidName(snippetName) || !snippet || snippet.snippetVersion !== SNIPPET_SCHEMA_VERSION) {
+    if (!isValidNewName(snippetName) || !snippet || snippet.snippetVersion !== SNIPPET_SCHEMA_VERSION) {
         return next({statusCode: 400, message: "Malformed snippet update"});
     }
 
@@ -604,7 +610,7 @@ async function handleSetWorkspace(req: AuthenticatedRequest, res: Response, next
     const workspaceName = req.body?.workspaceName;
     const workspace = req.body?.workspace;
     // Check for malformed update
-    if (!isValidName(workspaceName) || !workspace || workspace.workspaceVersion !== WORKSPACE_SCHEMA_VERSION) {
+    if (!isValidNewName(workspaceName) || !workspace || workspace.workspaceVersion !== WORKSPACE_SCHEMA_VERSION) {
         return next({statusCode: 400, message: "Malformed workspace update"});
     }
 
