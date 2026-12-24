@@ -1,4 +1,4 @@
-import {type ChildProcess, spawn, spawnSync} from "node:child_process";
+import {type ChildProcess, execFile, spawn} from "node:child_process";
 import type {WriteStream} from "node:fs";
 import * as fs from "node:fs";
 import type {IncomingMessage} from "node:http";
@@ -66,6 +66,24 @@ function setReadyProcess(username: string, pid: number) {
 function deleteProcess(username: string) {
     processMap.delete(username);
     userProcessesMetric.set(processMap.size);
+}
+
+// The kill script waits for the backend to exit, so it must not block the requests of other users
+async function killBackend(username: string, existingProcess: ProcessInfo) {
+    await new Promise<void>(resolve => {
+        execFile("sudo", ["-u", username, ServerConfig.killCommand, `${existingProcess.process.pid}`], err => {
+            if (err) {
+                logger.error(`Kill script failed for user ${username}: ${err.message}`);
+            }
+            resolve();
+        });
+    });
+    // Delay to allow the parent process to exit
+    await delay(10);
+    // The user may have started another backend in the meantime
+    if (processMap.get(username) === existingProcess) {
+        deleteProcess(username);
+    }
 }
 
 async function nextAvailablePort() {
@@ -146,11 +164,7 @@ async function handleStartServer(req: AuthenticatedRequest, res: Response, next:
             try {
                 const existingProcess = processMap.get(username);
                 if (existingProcess) {
-                    // Kill the process via the kill script
-                    spawnSync("sudo", ["-u", `${username}`, ServerConfig.killCommand, `${existingProcess.process.pid}`]);
-                    // Delay to allow the parent process to exit
-                    await delay(10);
-                    deleteProcess(username);
+                    await killBackend(username, existingProcess);
                 }
             } catch (e) {
                 logger.debug(e);
@@ -311,12 +325,8 @@ async function handleStopServer(req: AuthenticatedRequest, res: Response, next: 
         const existingProcess = processMap.get(req.username);
         if (existingProcess) {
             existingProcess.process.removeAllListeners();
-            // Kill the process via the kill script
-            spawnSync("sudo", ["-u", `${req.username}`, ServerConfig.killCommand, `${existingProcess.process.pid}`]);
-            // Delay to allow the parent process to exit
-            await delay(10);
+            await killBackend(req.username, existingProcess);
             logger.info(`Process with PID ${existingProcess.process.pid} for user ${req.username} exited via stop request`);
-            deleteProcess(req.username);
             res.json({success: true});
         } else {
             return next({
