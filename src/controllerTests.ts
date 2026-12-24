@@ -239,7 +239,7 @@ async function testKillScript(username: string, existingProcess: ChildProcess) {
     }
     // Delay to allow the parent process to exit
     await delay(1000);
-    if (existingProcess.signalCode === "SIGKILL") {
+    if (existingProcess.exitCode !== null || existingProcess.signalCode !== null) {
         logger.info(`${logSymbols.success} Backend process killed correctly`);
     } else {
         throw new Error("Failed to kill process. Please check your killCommand option. If sudo is prompting you for a password, please check your sudoers config");

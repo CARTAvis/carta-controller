@@ -12,8 +12,15 @@ while : ; do
     # Get the command name of the process
     COMMAND_OF_PID=`ps -p $PID -o comm=`
 
-    # If this is the backend process, try to kill it
+    # If this is the backend process, ask it to exit, and only force it if it is still there after 10 seconds
     if [ "$COMMAND_OF_PID" == "$COMMAND_TO_MATCH" ]; then
+        kill $PID || exit $?
+        for i in {1..50}; do
+            sleep 0.2
+            if [ "`ps -p $PID -o comm=`" != "$COMMAND_TO_MATCH" ]; then
+                exit 0
+            fi
+        done
         kill -9 $PID
         exit $?
     fi
