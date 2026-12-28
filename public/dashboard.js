@@ -95,7 +95,7 @@ showMessage = (message, error, elementId) => {
     } else {
         statusElement.className = "success-message";
     }
-    statusElement.innerHTML = message;
+    statusElement.textContent = message;
 };
 
 setButtonDisabled = (elementId, disabled) => {
