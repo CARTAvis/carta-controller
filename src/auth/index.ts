@@ -10,6 +10,9 @@ import {generateLocalRefreshHandler, generateLocalVerifier} from "./local";
 import {generateLocalOidcRefreshHandler, generateLocalOidcVerifier, initOidc, oidcCallbackHandler, oidcLoginStart, oidcLogoutHandler} from "./oidc";
 import {getPamLoginHandler} from "./pam";
 
+// Owner of the site snippets in the database, so nobody may log in with this name
+export const GLOBAL_SNIPPET_USERNAME = "__global__";
+
 // maps JWT claim "iss" to a token verifier
 const tokenVerifiers = new Map<string, Verifier>();
 // maps JWT claim "iss" to a user map
@@ -100,10 +103,12 @@ export async function authGuard(req: AuthenticatedRequest, _res: express.Respons
         try {
             const token = await verifyToken(tokenString);
 
-            if (!token || !token.username) {
+            const username = token?.username && getUser(token.username, `${token.iss}`);
+
+            if (!token?.username || username === GLOBAL_SNIPPET_USERNAME) {
                 next({statusCode: 403, message: "Not authorized"});
             } else {
-                req.username = getUser(token.username, `${token.iss}`);
+                req.username = username;
                 if (token.scripting) {
                     req.scripting = true;
                 }

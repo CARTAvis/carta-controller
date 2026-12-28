@@ -2,7 +2,7 @@ import Ajv from "ajv";
 import addFormats from "ajv-formats";
 import express, {type NextFunction, type Response} from "express";
 import {type Collection, type Db, type Document, MongoClient, ObjectId} from "mongodb";
-import {authGuard} from "./auth";
+import {authGuard, GLOBAL_SNIPPET_USERNAME} from "./auth";
 import {ServerConfig} from "./config";
 import type {AuthenticatedRequest} from "./types";
 import {logger, noCache} from "./util";
@@ -11,7 +11,6 @@ const PREFERENCE_SCHEMA_VERSION = 2;
 const LAYOUT_SCHEMA_VERSION = 2;
 const SNIPPET_SCHEMA_VERSION = 1;
 const WORKSPACE_SCHEMA_VERSION = 0;
-const GLOBAL_SNIPPET_USERNAME = "__global__";
 const preferenceSchema = require("../schemas/preferences_schema_2.json");
 const layoutSchema = require("../schemas/layout_schema_2.json");
 const snippetSchema = require("../schemas/snippet_schema_1.json");
@@ -369,7 +368,9 @@ async function handleClearSnippet(req: AuthenticatedRequest, res: Response, next
             username: req.username,
             name: snippetName
         });
-        if (deleteResult.acknowledged) {
+        if (deleteResult.deletedCount === 0) {
+            return next({statusCode: 404, message: "No such snippet for this user. Site snippets cannot be deleted"});
+        } else if (deleteResult.acknowledged) {
             res.json({success: true});
         } else {
             return next({statusCode: 500, message: "Problem clearing snippet"});
