@@ -10,7 +10,10 @@ const collection = vi.hoisted(() => ({
     collectionName: "test",
     indexExists: async () => true,
     updateOne: vi.fn(async () => ({acknowledged: true})),
-    deleteOne: vi.fn(async () => ({acknowledged: true, deletedCount: 0}))
+    deleteOne: vi.fn(async () => ({acknowledged: true, deletedCount: 0})),
+    documents: [] as {username: unknown; name: string; snippet: object}[],
+    find: () => ({toArray: async () => collection.documents}),
+    findOne: async (filter: {username: string; name: string}) => collection.documents.find(d => d.username === filter.username && d.name === filter.name) ?? null
 }));
 
 vi.mock("../src/config", () => ({
@@ -58,15 +61,22 @@ afterAll(() => {
 
 beforeEach(() => {
     vi.clearAllMocks();
+    collection.documents = [];
 });
 
-function sendSnippet(method: string, username: string, body: object) {
+function send(method: string, path: string, username: unknown, body?: object) {
     const token = jwt.sign({iss: "test", username}, "secret");
-    return fetch(`http://localhost:${(server.address() as AddressInfo).port}/snippet`, {
+    return fetch(`http://localhost:${(server.address() as AddressInfo).port}/${path}`, {
         method,
         headers: {Authorization: `Bearer ${token}`, "Content-Type": "application/json"},
         body: JSON.stringify(body)
     });
+}
+
+const sendSnippet = (method: string, username: string, body: object) => send(method, "snippet", username, body);
+
+async function getSnippets(username: unknown) {
+    return (await (await send("GET", "snippets", username)).json()).snippets;
 }
 
 const update = {snippetName: "a", snippet: {snippetVersion: 1, frontendVersion: "v5", code: ""}};
@@ -79,9 +89,37 @@ test("A user with the name that owns the site snippets cannot write snippets", a
     expect(collection.updateOne).not.toHaveBeenCalled();
 });
 
-test("Deleting a site snippet fails, because the user has no snippet with that name", async () => {
+test("Deleting fails for a site snippet, but not for a snippet that is already gone", async () => {
+    collection.documents = [{username: "__global__", name: "site", snippet: update.snippet}];
     expect((await sendSnippet("DELETE", "alice", {snippetName: "site"})).status).toBe(404);
+    expect((await sendSnippet("DELETE", "alice", {snippetName: "gone"})).status).toBe(200);
 
+    // Her own copy of a site snippet
     collection.deleteOne.mockResolvedValueOnce({acknowledged: true, deletedCount: 1});
-    expect((await sendSnippet("DELETE", "alice", {snippetName: "own"})).status).toBe(200);
+    expect((await sendSnippet("DELETE", "alice", {snippetName: "site"})).status).toBe(200);
+});
+
+test("The list marks only the site snippets as such, and a user's own snippet replaces one", async () => {
+    const own = {...update.snippet, code: "own"};
+    collection.documents = [
+        {username: "alice", name: "both", snippet: {...own, siteScoped: true}},
+        {username: "__global__", name: "both", snippet: update.snippet},
+        {username: "__global__", name: "site", snippet: update.snippet}
+    ];
+    expect(await getSnippets("alice")).toEqual({both: own, site: {...update.snippet, siteScoped: true}});
+});
+
+test("The last code of an administrator is not given to other users", async () => {
+    collection.documents = [{username: "__global__", name: "_previous", snippet: update.snippet}];
+    expect(await getSnippets("alice")).toEqual({});
+    collection.documents.push({username: "alice", name: "_previous", snippet: update.snippet});
+    expect(await getSnippets("alice")).toEqual({_previous: update.snippet});
+});
+
+test("A user whose name is a list gets only their own snippets", async () => {
+    collection.documents = [
+        {username: ["alice"], name: "own", snippet: update.snippet},
+        {username: ["__global__"], name: "other", snippet: update.snippet}
+    ];
+    expect(await getSnippets(["alice"])).toEqual({own: update.snippet});
 });

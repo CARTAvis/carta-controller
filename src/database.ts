@@ -1,3 +1,4 @@
+import {isDeepStrictEqual} from "node:util";
 import Ajv from "ajv";
 import addFormats from "ajv-formats";
 import express, {type NextFunction, type Response} from "express";
@@ -296,17 +297,20 @@ async function handleGetSnippets(req: AuthenticatedRequest, res: Response, next:
                     const errors = JSON.stringify(validateSnippet.errors);
                     logger.warning(`Returning invalid snippet '${entry.name}':\n${errors}`);
                 }
-                snippets[entry.name] = siteScoped ? {...entry.snippet, siteScoped: true} : entry.snippet;
+                const {siteScoped: _siteScoped, ...snippet} = entry.snippet;
+                snippets[entry.name] = siteScoped ? {...snippet, siteScoped} : snippet;
             }
         };
         // Add global snippets first so that user snippets with the same name take precedence
         for (const entry of snippetList) {
-            if (entry.username === GLOBAL_SNIPPET_USERNAME) {
+            // The frontend saves the last code that a user ran as "_previous"
+            if (entry.username === GLOBAL_SNIPPET_USERNAME && entry.name !== "_previous") {
                 addEntry(entry, true);
             }
         }
         for (const entry of snippetList) {
-            if (entry.username === req.username) {
+            // An external identity provider can give a list as the username
+            if (isDeepStrictEqual(entry.username, req.username)) {
                 addEntry(entry, false);
             }
         }
@@ -368,8 +372,8 @@ async function handleClearSnippet(req: AuthenticatedRequest, res: Response, next
             username: req.username,
             name: snippetName
         });
-        if (deleteResult.deletedCount === 0) {
-            return next({statusCode: 404, message: "No such snippet for this user. Site snippets cannot be deleted"});
+        if (deleteResult.deletedCount === 0 && (await snippetsCollection.findOne({username: GLOBAL_SNIPPET_USERNAME, name: snippetName}))) {
+            return next({statusCode: 404, message: "Site snippets cannot be deleted"});
         } else if (deleteResult.acknowledged) {
             res.json({success: true});
         } else {
