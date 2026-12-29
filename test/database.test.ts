@@ -109,6 +109,14 @@ test("The list marks only the site snippets as such, and a user's own snippet re
     expect(await getSnippets("alice")).toEqual({both: own, site: {...update.snippet, siteScoped: true}});
 });
 
+test("A user's invalid snippet does not hide the site's snippet of the same name", async () => {
+    collection.documents = [
+        {username: "alice", name: "both", snippet: {snippetVersion: 1, code: "old"}},
+        {username: "__global__", name: "both", snippet: update.snippet}
+    ];
+    expect(await getSnippets("alice")).toEqual({both: {...update.snippet, siteScoped: true}});
+});
+
 test("The last code of an administrator is not given to other users", async () => {
     collection.documents = [{username: "__global__", name: "_previous", snippet: update.snippet}];
     expect(await getSnippets("alice")).toEqual({});

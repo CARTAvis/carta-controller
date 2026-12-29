@@ -295,7 +295,11 @@ async function handleGetSnippets(req: AuthenticatedRequest, res: Response, next:
                 const isValid = validateSnippet(entry.snippet);
                 if (!isValid) {
                     const errors = JSON.stringify(validateSnippet.errors);
-                    logger.warning(`Returning invalid snippet '${entry.name}':\n${errors}`);
+                    logger.warning(`Invalid snippet '${entry.name}':\n${errors}`);
+                    // The frontend drops an invalid snippet, so it must not hide the site's
+                    if (snippets[entry.name]) {
+                        return;
+                    }
                 }
                 const {siteScoped: _siteScoped, ...snippet} = entry.snippet;
                 snippets[entry.name] = siteScoped ? {...snippet, siteScoped} : snippet;
