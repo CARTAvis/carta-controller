@@ -119,6 +119,49 @@ The example controller configuration file enables logging to ``/var/log/carta/co
    :language: ini
 
 
+.. _config-site-snippets:
+
+Site-wide snippets
+------------------
+
+You can make code snippets available to all users of your site by adding them to the ``snippets`` collection of the controller's database, under the username ``__global__``. There is currently no interface for this, so you must edit the database directly. For example, if your database is configured as in the :ref:`example controller configuration<config-controller>`, run ``mongosh mongodb://localhost:27017/CARTA`` and enter the following:
+
+.. code-block:: javascript
+
+    db.snippets.updateOne(
+        {username: "__global__", name: "Print image name"},
+        {
+            $set: {
+                snippet: {
+                    snippetVersion: 1,
+                    frontendVersion: "v6.0.0",
+                    code: "console.log(app.activeFrame?.filename);",
+                    categories: ["Site"]
+                }
+            }
+        },
+        {upsert: true}
+    );
+
+This adds the following document, or replaces the snippet if the site already has one with this name:
+
+.. code-block:: json
+
+    {
+        "username": "__global__",
+        "name": "Print image name",
+        "snippet": {
+            "snippetVersion": 1,
+            "frontendVersion": "v6.0.0",
+            "code": "console.log(app.activeFrame?.filename);",
+            "categories": ["Site"]
+        }
+    }
+
+The ``snippet`` field must adhere to the `snippet schema <https://github.com/CARTAvis/schemas/blob/main/snippet_schema_1.json>`_. Users can save their own version of a site-wide snippet under the same name, which replaces it for them only, but they cannot delete the site's version. To remove the snippet, run ``db.snippets.deleteMany({username: "__global__", name: "Print image name"})``.
+
+The username ``__global__`` is reserved, so users cannot log in with it.
+
 .. _config-backend:
 
 Backend configuration

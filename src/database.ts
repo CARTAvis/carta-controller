@@ -1,8 +1,9 @@
+import {isDeepStrictEqual} from "node:util";
 import Ajv from "ajv";
 import addFormats from "ajv-formats";
 import express, {type NextFunction, type Response} from "express";
-import {type Collection, type Db, MongoClient, ObjectId} from "mongodb";
-import {authGuard} from "./auth";
+import {type Collection, type Db, type Document, MongoClient, ObjectId} from "mongodb";
+import {authGuard, GLOBAL_SNIPPET_USERNAME} from "./auth";
 import {ServerConfig} from "./config";
 import type {AuthenticatedRequest} from "./types";
 import {logger, noCache} from "./util";
@@ -287,16 +288,34 @@ async function handleGetSnippets(req: AuthenticatedRequest, res: Response, next:
     }
 
     try {
-        const snippetList = await snippetsCollection.find({username: req.username}, {projection: {_id: 0, username: 0}}).toArray();
-        const snippets: Record<string, string> = {};
-        for (const entry of snippetList) {
+        const snippetList = await snippetsCollection.find({username: {$in: [req.username, GLOBAL_SNIPPET_USERNAME]}}, {projection: {_id: 0}}).toArray();
+        const snippets: Record<string, unknown> = {};
+        const addEntry = (entry: Document, siteScoped: boolean) => {
             if (entry.name && entry.snippet) {
                 const isValid = validateSnippet(entry.snippet);
                 if (!isValid) {
                     const errors = JSON.stringify(validateSnippet.errors);
-                    logger.warning(`Returning invalid snippet '${entry.name}':\n${errors}`);
+                    logger.warning(`Invalid snippet '${entry.name}':\n${errors}`);
+                    // The frontend drops an invalid snippet, so it must not hide the site's
+                    if (snippets[entry.name]) {
+                        return;
+                    }
                 }
-                snippets[entry.name] = entry.snippet;
+                const {siteScoped: _siteScoped, ...snippet} = entry.snippet;
+                snippets[entry.name] = siteScoped ? {...snippet, siteScoped} : snippet;
+            }
+        };
+        // Add global snippets first so that user snippets with the same name take precedence
+        for (const entry of snippetList) {
+            // The frontend saves the last code that a user ran as "_previous"
+            if (entry.username === GLOBAL_SNIPPET_USERNAME && entry.name !== "_previous") {
+                addEntry(entry, true);
+            }
+        }
+        for (const entry of snippetList) {
+            // An external identity provider can give a list as the username
+            if (isDeepStrictEqual(entry.username, req.username)) {
+                addEntry(entry, false);
             }
         }
         res.json({success: true, snippets});
@@ -330,7 +349,7 @@ async function handleSetSnippet(req: AuthenticatedRequest, res: Response, next: 
     }
 
     try {
-        const updateResult = await snippetsCollection.updateOne({username: req.username, name: snippetName, snippet}, {$set: {snippet}}, {upsert: true});
+        const updateResult = await snippetsCollection.updateMany({username: req.username, name: snippetName}, {$set: {snippet}}, {upsert: true});
         if (updateResult.acknowledged) {
             res.json({success: true});
         } else {
@@ -353,11 +372,14 @@ async function handleClearSnippet(req: AuthenticatedRequest, res: Response, next
 
     const snippetName = req.body?.snippetName;
     try {
-        const deleteResult = await snippetsCollection.deleteOne({
+        // Earlier versions of the controller could store several copies of a snippet
+        const deleteResult = await snippetsCollection.deleteMany({
             username: req.username,
             name: snippetName
         });
-        if (deleteResult.acknowledged) {
+        if (deleteResult.deletedCount === 0 && (await snippetsCollection.findOne({username: GLOBAL_SNIPPET_USERNAME, name: snippetName}))) {
+            return next({statusCode: 404, message: "Site snippets cannot be deleted"});
+        } else if (deleteResult.acknowledged) {
             res.json({success: true});
         } else {
             return next({statusCode: 500, message: "Problem clearing snippet"});
