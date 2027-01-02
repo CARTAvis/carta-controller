@@ -349,7 +349,7 @@ async function handleSetSnippet(req: AuthenticatedRequest, res: Response, next: 
     }
 
     try {
-        const updateResult = await snippetsCollection.updateOne({username: req.username, name: snippetName, snippet}, {$set: {snippet}}, {upsert: true});
+        const updateResult = await snippetsCollection.updateMany({username: req.username, name: snippetName}, {$set: {snippet}}, {upsert: true});
         if (updateResult.acknowledged) {
             res.json({success: true});
         } else {
@@ -372,7 +372,8 @@ async function handleClearSnippet(req: AuthenticatedRequest, res: Response, next
 
     const snippetName = req.body?.snippetName;
     try {
-        const deleteResult = await snippetsCollection.deleteOne({
+        // Earlier versions of the controller could store several copies of a snippet
+        const deleteResult = await snippetsCollection.deleteMany({
             username: req.username,
             name: snippetName
         });

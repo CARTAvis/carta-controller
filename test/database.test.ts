@@ -1,19 +1,36 @@
 import type {Server} from "node:http";
 import type {AddressInfo} from "node:net";
+import {isDeepStrictEqual} from "node:util";
 import express, {type NextFunction, type Request, type Response} from "express";
 import bearerToken from "express-bearer-token";
 import jwt from "jsonwebtoken";
 import {afterAll, beforeAll, beforeEach, expect, test, vi} from "vitest";
 import {databaseRouter, initDB} from "../src/database";
 
+type SnippetDocument = {username: unknown; name: string; snippet: object};
+
 const collection = vi.hoisted(() => ({
     collectionName: "test",
     indexExists: async () => true,
-    updateOne: vi.fn(async () => ({acknowledged: true})),
-    deleteOne: vi.fn(async () => ({acknowledged: true, deletedCount: 0})),
-    documents: [] as {username: unknown; name: string; snippet: object}[],
+    documents: [] as SnippetDocument[],
+    matching: (filter: Partial<SnippetDocument>) => collection.documents.filter(d => isDeepStrictEqual({...d, ...filter}, d)),
+    updateMany: async (filter: Omit<SnippetDocument, "snippet">, {$set}: {$set: Pick<SnippetDocument, "snippet">}) => {
+        const matches = collection.matching(filter);
+        matches.forEach(d => {
+            Object.assign(d, $set);
+        });
+        if (!matches.length) {
+            collection.documents.push({...filter, ...$set});
+        }
+        return {acknowledged: true};
+    },
+    deleteMany: async (filter: Partial<SnippetDocument>) => {
+        const matches = collection.matching(filter);
+        collection.documents = collection.documents.filter(d => !matches.includes(d));
+        return {acknowledged: true, deletedCount: matches.length};
+    },
     find: () => ({toArray: async () => collection.documents}),
-    findOne: async (filter: {username: string; name: string}) => collection.documents.find(d => d.username === filter.username && d.name === filter.name) ?? null
+    findOne: async (filter: Partial<SnippetDocument>) => collection.matching(filter)[0] ?? null
 }));
 
 vi.mock("../src/config", () => ({
@@ -60,7 +77,6 @@ afterAll(() => {
 });
 
 beforeEach(() => {
-    vi.clearAllMocks();
     collection.documents = [];
 });
 
@@ -83,20 +99,37 @@ const update = {snippetName: "a", snippet: {snippetVersion: 1, frontendVersion: 
 
 test("A user with the name that owns the site snippets cannot write snippets", async () => {
     expect((await sendSnippet("PUT", "alice", update)).status).toBe(200);
-    collection.updateOne.mockClear();
-
     expect((await sendSnippet("PUT", "__global__", update)).status).toBe(403);
-    expect(collection.updateOne).not.toHaveBeenCalled();
+    expect(collection.documents.map(d => d.username)).toEqual(["alice"]);
 });
 
 test("Deleting fails for a site snippet, but not for a snippet that is already gone", async () => {
     collection.documents = [{username: "__global__", name: "site", snippet: update.snippet}];
     expect((await sendSnippet("DELETE", "alice", {snippetName: "site"})).status).toBe(404);
     expect((await sendSnippet("DELETE", "alice", {snippetName: "gone"})).status).toBe(200);
+});
 
-    // Her own copy of a site snippet
-    collection.deleteOne.mockResolvedValueOnce({acknowledged: true, deletedCount: 1});
-    expect((await sendSnippet("DELETE", "alice", {snippetName: "site"})).status).toBe(200);
+test("Saving a changed snippet replaces it, along with any copies that earlier versions stored", async () => {
+    const save = (code: string) => sendSnippet("PUT", "alice", {...update, snippet: {...update.snippet, code}});
+    for (const code of ["v1", "v2", "v1"]) {
+        expect((await save(code)).status).toBe(200);
+        expect(await getSnippets("alice")).toEqual({a: {...update.snippet, code}});
+    }
+    expect(collection.documents).toHaveLength(1);
+
+    collection.documents.push({username: "alice", name: "a", snippet: {...update.snippet, code: "copy"}});
+    await save("v3");
+    expect(await getSnippets("alice")).toEqual({a: {...update.snippet, code: "v3"}});
+});
+
+test("Deleting a user's own version of a site snippet once brings back the site's", async () => {
+    collection.documents = [
+        {username: "__global__", name: "a", snippet: update.snippet},
+        {username: "alice", name: "a", snippet: {...update.snippet, code: "v1"}},
+        {username: "alice", name: "a", snippet: {...update.snippet, code: "v2"}}
+    ];
+    expect((await sendSnippet("DELETE", "alice", {snippetName: "a"})).status).toBe(200);
+    expect(await getSnippets("alice")).toEqual({a: {...update.snippet, siteScoped: true}});
 });
 
 test("The list marks only the site snippets as such, and a user's own snippet replaces one", async () => {
